@@ -1,0 +1,736 @@
+using System;
+using System.ComponentModel;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class ZBookLed
+{
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class Enumerator { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDevices
+    {
+        void EnumAudioEndpoints(int flow, int mask, out IDeviceCollection collection);
+        void GetDefaultAudioEndpoint(int flow, int role, out IDevice endpoint);
+        void GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IDevice endpoint);
+        void RegisterEndpointNotificationCallback(IDeviceEvents callback);
+        void UnregisterEndpointNotificationCallback(IDeviceEvents callback);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDevice
+    {
+        void Activate(ref Guid iid, int context, IntPtr parameters,
+            [MarshalAs(UnmanagedType.IUnknown)] out object endpoint);
+        void OpenPropertyStore(uint access, out IPropertyStore properties);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDeviceCollection
+    {
+        void GetCount(out uint count);
+        void Item(uint index, out IDevice device);
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore
+    {
+        void GetCount(out uint count);
+        void GetAt(uint index, out PropertyKey key);
+        void GetValue(ref PropertyKey key, out PropertyValue value);
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct PropertyValue
+    {
+        [FieldOffset(0)] public ushort Type;
+        [FieldOffset(8)] public IntPtr String;
+    }
+
+    [DllImport("ole32.dll")]
+    private static extern int PropVariantClear(ref PropertyValue value);
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IVolume
+    {
+        void RegisterControlChangeNotify(IVolumeEvents callback);
+        void UnregisterControlChangeNotify(IVolumeEvents callback);
+        void GetChannelCount(out uint count);
+        void SetMasterVolumeLevel(float db, IntPtr context);
+        void SetMasterVolumeLevelScalar(float level, IntPtr context);
+        void GetMasterVolumeLevel(out float db);
+        void GetMasterVolumeLevelScalar(out float level);
+        void SetChannelVolumeLevel(uint channel, float db, IntPtr context);
+        void SetChannelVolumeLevelScalar(uint channel, float level, IntPtr context);
+        void GetChannelVolumeLevel(uint channel, out float db);
+        void GetChannelVolumeLevelScalar(uint channel, out float level);
+        void SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, IntPtr context);
+        void GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HotkeyMessage
+    {
+        public IntPtr Window;
+        public uint Message;
+        public UIntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public int X;
+        public int Y;
+        public uint Private;
+    }
+
+    private delegate IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    private static readonly WindowProcedure rawWindowProcedure = OnRawMessage;
+    private static readonly byte[] rawPacket = new byte[64];
+    private static Thread rawThread;
+    private static uint rawThreadId;
+    private static Exception rawStartupError;
+    private static bool micKeyDown;
+    private static IntPtr internalKeyboard;
+    private static int micPresses;
+    private static Action micKeyPressed;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WindowClass
+    {
+        public uint Style;
+        public WindowProcedure Procedure;
+        public int ClassExtra;
+        public int WindowExtra;
+        public IntPtr Instance, Icon, Cursor, Background;
+        public string MenuName, ClassName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawDevice
+    {
+        public ushort UsagePage, Usage;
+        public uint Flags;
+        public IntPtr Target;
+    }
+
+    [DllImport("user32.dll", EntryPoint="RegisterClassW", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern ushort RegisterClass(ref WindowClass windowClass);
+
+    [DllImport("user32.dll", EntryPoint="UnregisterClassW", CharSet=CharSet.Unicode)]
+    private static extern bool UnregisterClass(string className, IntPtr instance);
+
+    [DllImport("user32.dll", EntryPoint="CreateWindowExW", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern IntPtr CreateWindow(uint exStyle, string className, string name, uint style,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr window);
+
+    [DllImport("user32.dll", EntryPoint="DefWindowProcW")]
+    private static extern IntPtr DefWindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError=true)]
+    private static extern bool RegisterRawInputDevices(RawDevice[] devices, uint count, uint size);
+
+    [DllImport("user32.dll", SetLastError=true)]
+    private static extern uint GetRawInputData(IntPtr input, uint command,
+        [Out] byte[] data, ref uint dataSize, uint headerSize);
+
+    [DllImport("user32.dll", EntryPoint="GetRawInputDeviceInfoW", CharSet=CharSet.Unicode)]
+    private static extern uint GetRawInputDeviceInfo(IntPtr device, uint command, StringBuilder name, ref uint size);
+
+    private static bool IsInternalKeyboard(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return false;
+        if (device == internalKeyboard) return true;
+        const uint deviceName = 0x20000007;
+        uint size = 0;
+        if (GetRawInputDeviceInfo(device, deviceName, null, ref size) == uint.MaxValue ||
+            size == 0 || size > 4096) return false;
+        var name = new StringBuilder((int)size + 1);
+        if (GetRawInputDeviceInfo(device, deviceName, name, ref size) == uint.MaxValue ||
+            !name.ToString().StartsWith(@"\\?\ACPI#HPQ8002#", StringComparison.OrdinalIgnoreCase)) return false;
+        internalKeyboard = device;
+        return true;
+    }
+
+    [DllImport("user32.dll", EntryPoint="GetMessageW")]
+    private static extern int GetMessage(out HotkeyMessage message, IntPtr window, uint first, uint last);
+
+    [DllImport("user32.dll", EntryPoint="DispatchMessageW")]
+    private static extern IntPtr DispatchMessage(ref HotkeyMessage message);
+
+    [DllImport("user32.dll", EntryPoint="PostThreadMessageW")]
+    private static extern bool PostThreadMessage(uint thread, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", EntryPoint="GetModuleHandleW")]
+    private static extern IntPtr GetMainModule(IntPtr name);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    public static void BindMicKey(Action onPress)
+    {
+        micKeyDown = false;
+        internalKeyboard = IntPtr.Zero;
+        micPresses = 0;
+        rawStartupError = null;
+        micKeyPressed = onPress;
+        using (var ready = new ManualResetEventSlim())
+        {
+            rawThread = new Thread(() => RunRawInput(ready)) { IsBackground = true };
+            rawThread.Start();
+            ready.Wait();
+        }
+        if (rawStartupError != null) throw rawStartupError;
+    }
+
+    public static void UnbindMicKey()
+    {
+        if (rawThread == null || !rawThread.IsAlive) return;
+        bool queued = PostThreadMessage(rawThreadId, 0x0012, IntPtr.Zero, IntPtr.Zero);
+        if (!rawThread.Join(queued ? 2000 : 100))
+            throw new InvalidOperationException("The keyboard notification thread did not exit.");
+        micKeyPressed = null;
+    }
+
+    private static void RunRawInput(ManualResetEventSlim ready)
+    {
+        const string className = "ZBookMuteLeds.RawKeyboard";
+        IntPtr instance = GetMainModule(IntPtr.Zero);
+        IntPtr window = IntPtr.Zero;
+        bool classRegistered = false;
+        try
+        {
+            rawThreadId = GetCurrentThreadId();
+            var windowClass = new WindowClass { Procedure = rawWindowProcedure, Instance = instance, ClassName = className };
+            classRegistered = RegisterClass(ref windowClass) != 0;
+            if (!classRegistered)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot register Raw Input window class");
+            window = CreateWindow(0, className, className, 0, 0, 0, 0, 0,
+                new IntPtr(-3), IntPtr.Zero, instance, IntPtr.Zero);
+            if (window == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot create Raw Input window");
+
+            // Receive keyboard notifications in the background; keep Windows' normal input path enabled.
+            var keyboard = new RawDevice { UsagePage = 1, Usage = 6, Flags = 0x2100, Target = window };
+            if (!RegisterRawInputDevices(new[] { keyboard }, 1, (uint)Marshal.SizeOf(typeof(RawDevice))))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot register for keyboard Raw Input");
+        }
+        catch (Exception error) { rawStartupError = error; }
+        finally { ready.Set(); }
+
+        try
+        {
+            if (rawStartupError != null) return;
+            HotkeyMessage message;
+            while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0)
+                DispatchMessage(ref message);
+        }
+        finally
+        {
+            if (window != IntPtr.Zero) DestroyWindow(window);
+            if (classRegistered) UnregisterClass(className, instance);
+        }
+    }
+
+    private static IntPtr OnRawMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam)
+    {
+        if (message == 0x00FE && wParam.ToInt64() == 2 && lParam == internalKeyboard)
+        {
+            internalKeyboard = IntPtr.Zero;
+            micKeyDown = false;
+        }
+
+        if (message == 0x00FF) // WM_INPUT
+        {
+            uint size = (uint)rawPacket.Length;
+            uint header = (uint)(8 + 2 * IntPtr.Size);
+            uint read = GetRawInputData(lParam, 0x10000003, rawPacket, ref size, header);
+            if (read != uint.MaxValue && read >= header + 16 && BitConverter.ToUInt32(rawPacket, 0) == 1)
+            {
+                int keyboard = (int)header;
+                ushort makeCode = BitConverter.ToUInt16(rawPacket, keyboard);
+                ushort flags = BitConverter.ToUInt16(rawPacket, keyboard + 2);
+                if (makeCode == 0x01 && (flags & 0x06) == 0x02 &&
+                    IsInternalKeyboard(new IntPtr(BitConverter.ToInt64(rawPacket, 8))))
+                {
+                    if ((flags & 0x01) != 0) micKeyDown = false;
+                    else if (!micKeyDown)
+                    {
+                        micKeyDown = true;
+                        Interlocked.Increment(ref micPresses);
+                        micKeyPressed();
+                    }
+                }
+            }
+        }
+        return DefWindowProc(window, message, wParam, lParam);
+    }
+
+    public static bool TakeMicKey()
+    {
+        if (Volatile.Read(ref micPresses) == 0) return false;
+        Interlocked.Decrement(ref micPresses);
+        return true;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint="CreateFileW", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern SafeFileHandle OpenDevice(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(SafeFileHandle handle, uint command,
+        uint[] input, uint inputLength, IntPtr output, uint outputLength,
+        out uint returned, IntPtr overlapped);
+
+    public static SafeFileHandle Open(string path)
+    {
+        SafeFileHandle handle = OpenDevice(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new Win32Exception(error, "Cannot open the Conexant LED interface");
+        }
+        return handle;
+    }
+
+    [ComVisible(true), Guid("657804FA-D6AD-4496-8A60-352752AF4F89"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IVolumeEvents
+    {
+        [PreserveSig] int OnNotify(IntPtr notification);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PropertyKey
+    {
+        public Guid Format;
+        public uint Id;
+    }
+
+    [ComVisible(true), Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"),
+     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IDeviceEvents
+    {
+        [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string id, uint state);
+        [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int OnDefaultDeviceChanged(int flow, int role, [MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string id, PropertyKey key);
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public sealed class VolumeEvents : IVolumeEvents
+    {
+        private readonly Action signal;
+        private int lastMute = -1;
+
+        public VolumeEvents(Action signal) { this.signal = signal; }
+
+        public int OnNotify(IntPtr notification)
+        {
+            if (notification != IntPtr.Zero)
+            {
+                // AUDIO_VOLUME_NOTIFICATION_DATA starts with a GUID and then a BOOL.
+                int mute = Marshal.ReadInt32(notification, 16) == 0 ? 0 : 1;
+                if (Interlocked.Exchange(ref lastMute, mute) != mute) signal();
+            }
+            return 0;
+        }
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public sealed class DeviceEvents : IDeviceEvents
+    {
+        private readonly Action signal;
+        public DeviceEvents(Action signal) { this.signal = signal; }
+
+        public int OnDeviceStateChanged(string id, uint state) { signal(); return 0; }
+        public int OnDeviceAdded(string id) { signal(); return 0; }
+        public int OnDeviceRemoved(string id) { signal(); return 0; }
+        public int OnDefaultDeviceChanged(int flow, int role, string id) { return 0; }
+        public int OnPropertyValueChanged(string id, PropertyKey key) { return 0; }
+    }
+
+    public sealed class AudioDevices : IDisposable
+    {
+        private readonly IDevices devices = (IDevices)new Enumerator();
+        private readonly DeviceEvents callback;
+
+        public AudioDevices(Action signal)
+        {
+            if (signal == null) return;
+            callback = new DeviceEvents(signal);
+            try { devices.RegisterEndpointNotificationCallback(callback); }
+            catch { Marshal.ReleaseComObject(devices); throw; }
+        }
+
+        public AudioEndpoint OpenCodecEndpoint(int flow, string codec, Action signal)
+        {
+            IDeviceCollection collection;
+            devices.EnumAudioEndpoints(flow, 1, out collection); // DEVICE_STATE_ACTIVE
+            AudioEndpoint match = null;
+            try
+            {
+                uint count;
+                collection.GetCount(out count);
+                for (uint index = 0; index < count; index++)
+                {
+                    IDevice device;
+                    collection.Item(index, out device);
+                    try
+                    {
+                        if (!MatchesCodec(device, codec)) continue;
+                        if (match != null) throw new InvalidOperationException("More than one endpoint matches the Conexant codec.");
+                        Guid iid = typeof(IVolume).GUID;
+                        object endpoint;
+                        device.Activate(ref iid, 23, IntPtr.Zero, out endpoint);
+                        match = new AudioEndpoint(endpoint, signal);
+                    }
+                    finally { Marshal.ReleaseComObject(device); }
+                }
+                return match;
+            }
+            catch { if (match != null) match.Dispose(); throw; }
+            finally { Marshal.ReleaseComObject(collection); }
+        }
+
+        private static bool MatchesCodec(IDevice device, string codec)
+        {
+            var key = new PropertyKey
+            {
+                Format = new Guid("A8B865DD-2E3D-4094-AD97-E593A70C75D6"),
+                Id = 8 // DEVPKEY_Device_MatchingDeviceId
+            };
+            IPropertyStore properties;
+            device.OpenPropertyStore(0, out properties);
+            try
+            {
+                PropertyValue value;
+                properties.GetValue(ref key, out value);
+                try
+                {
+                    const ushort wideString = 31;
+                    return value.Type == wideString && value.String != IntPtr.Zero &&
+                        string.Equals(Marshal.PtrToStringUni(value.String), codec, StringComparison.OrdinalIgnoreCase);
+                }
+                finally { PropVariantClear(ref value); }
+            }
+            finally { Marshal.ReleaseComObject(properties); }
+        }
+
+        public void Dispose()
+        {
+            try { if (callback != null) devices.UnregisterEndpointNotificationCallback(callback); }
+            catch (COMException) { }
+            finally { Marshal.ReleaseComObject(devices); }
+        }
+    }
+
+    public sealed class AudioEndpoint : IDisposable
+    {
+        private readonly IVolume volume;
+        private readonly VolumeEvents callback;
+
+        public AudioEndpoint(object endpoint, Action signal)
+        {
+            volume = (IVolume)endpoint;
+            if (signal == null) return;
+            callback = new VolumeEvents(signal);
+            try { volume.RegisterControlChangeNotify(callback); }
+            catch { Marshal.ReleaseComObject(volume); throw; }
+        }
+
+        public bool GetMute()
+        {
+            bool muted;
+            volume.GetMute(out muted);
+            return muted;
+        }
+
+        public void ToggleMute()
+        {
+            volume.SetMute(!GetMute(), IntPtr.Zero);
+        }
+
+        public void Dispose()
+        {
+            try { if (callback != null) volume.UnregisterControlChangeNotify(callback); }
+            catch (COMException) { }
+            finally { Marshal.ReleaseComObject(volume); }
+        }
+    }
+
+    public sealed class ResumeEvents : IDisposable
+    {
+        private delegate uint PowerCallback(IntPtr context, uint type, IntPtr setting);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PowerSubscription
+        {
+            public PowerCallback Callback;
+            public IntPtr Context;
+        }
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerRegisterSuspendResumeNotification(uint flags,
+            ref PowerSubscription subscription, out IntPtr registration);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registration);
+
+        private readonly PowerCallback callback;
+        private readonly IntPtr registration;
+
+        public ResumeEvents(Action signal)
+        {
+            callback = (context, type, setting) =>
+            {
+                if (type == 0x07 || type == 0x12) signal();
+                return 0;
+            };
+            var subscription = new PowerSubscription { Callback = callback };
+            uint result = PowerRegisterSuspendResumeNotification(2, ref subscription, out registration);
+            if (result != 0) throw new Win32Exception((int)result, "Cannot subscribe to wake notifications");
+        }
+
+        public void Dispose()
+        {
+            PowerUnregisterSuspendResumeNotification(registration);
+            GC.KeepAlive(callback);
+        }
+    }
+
+    public static void Sync(SafeFileHandle device, bool mic, bool muted)
+    {
+        // Matches the original MicTray command: two DWORDs, level followed by pin.
+        uint pin = mic ? 5u : 4u;
+        uint[] request = { muted ? 1u : 0u, pin };
+        uint returned;
+        if (!DeviceIoControl(device, 0x2207BC, request, 8, IntPtr.Zero, 0, out returned, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Conexant LED request rejected for GPIO" + pin);
+    }
+}
+
+internal static class ZBookMuteLedApp
+{
+    private const string RunMutex = @"Local\ZBookMuteLeds.103C844F.Running";
+    private const string StopEvent = @"Local\ZBookMuteLeds.103C844F.Stop";
+    private const string Codec = @"INTELAUDIO\FUNC_01&VEN_14F1&DEV_20D0&SUBSYS_103C844F";
+    private const string InterfaceGuid = "{a265f694-adb4-4205-a43c-19da17ef25e6}";
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(IntPtr owner, string text, string caption, uint type);
+
+    [MTAThread]
+    private static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length == 1 && args[0] == "--stop")
+            {
+                EventWaitHandle running;
+                if (EventWaitHandle.TryOpenExisting(StopEvent, out running))
+                    using (running) running.Set();
+                return 0;
+            }
+
+            bool once = args.Length == 1 && args[0] == "--once";
+            if (args.Length != 0 && !once)
+                throw new ArgumentException("Supported options: --once, --stop.");
+
+            if (once)
+            {
+                Run(null);
+                return 0;
+            }
+
+            bool firstInstance;
+            using (var mutex = new Mutex(true, RunMutex, out firstInstance))
+            {
+                if (!firstInstance) return 0;
+                try
+                {
+                    using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, StopEvent))
+                        Run(stop);
+                }
+                finally { mutex.ReleaseMutex(); }
+            }
+            return 0;
+        }
+        catch (Exception error)
+        {
+            MessageBox(IntPtr.Zero, error.Message, "ZBook Mute LEDs", 0x10);
+            return 1;
+        }
+    }
+
+    [DllImport("cfgmgr32.dll", EntryPoint="CM_Get_Device_Interface_List_SizeW")]
+    private static extern uint GetInterfaceListSize(out uint size, ref Guid interfaceClass, IntPtr device, uint flags);
+
+    [DllImport("cfgmgr32.dll", EntryPoint="CM_Get_Device_Interface_ListW", CharSet=CharSet.Unicode)]
+    private static extern uint GetInterfaceList(ref Guid interfaceClass, IntPtr device, [Out] char[] list, uint size, uint flags);
+
+    private static string FindInterface()
+    {
+        Guid id = new Guid(InterfaceGuid);
+        string prefix = @"\\?\" + Codec.Replace('\\', '#');
+        const uint present = 0, bufferSmall = 0x1A;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            uint size;
+            uint result = GetInterfaceListSize(out size, ref id, IntPtr.Zero, present);
+            if (result != 0 || size == 0)
+                throw new InvalidOperationException("Cannot enumerate the Conexant LED interface.");
+            var buffer = new char[size];
+            result = GetInterfaceList(ref id, IntPtr.Zero, buffer, size, present);
+            if (result == bufferSmall) continue;
+            if (result != 0) throw new InvalidOperationException("Cannot read the Conexant LED interface list.");
+            var matches = new string(buffer).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                       path.EndsWith(@"\adragentinterface", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches.Length != 1)
+                throw new InvalidOperationException("Expected exactly one HP 103C:844F Conexant LED interface.");
+            return matches[0];
+        }
+        throw new InvalidOperationException("The Conexant device list changed during enumeration.");
+    }
+
+    private static void Run(EventWaitHandle stop)
+    {
+        if (stop == null)
+        {
+            using (var audio = new ZBookLed.AudioDevices(null))
+            using (var binding = new AudioBinding(audio, null))
+                binding.Sync();
+            return;
+        }
+
+        using (var changed = new AutoResetEvent(false))
+        {
+            int rebind = 0;
+            Action signal = () =>
+            {
+                try { changed.Set(); }
+                catch (ObjectDisposedException) { }
+            };
+            Action requestRebind = () =>
+            {
+                Interlocked.Exchange(ref rebind, 1);
+                signal();
+            };
+
+            using (var resume = new ZBookLed.ResumeEvents(requestRebind))
+            {
+                ZBookLed.BindMicKey(signal);
+                try
+                {
+                    var signals = new WaitHandle[] { stop, changed };
+                    AudioBinding binding = null;
+                    ZBookLed.AudioDevices audio = null;
+                    int retryDelay = 1000;
+                    try
+                    {
+                        while (!stop.WaitOne(0))
+                        {
+                            try
+                            {
+                                if (audio == null) audio = new ZBookLed.AudioDevices(requestRebind);
+                                bool needsRebind = Interlocked.Exchange(ref rebind, 0) != 0;
+                                if (binding == null || needsRebind)
+                                {
+                                    if (binding != null) binding.Dispose();
+                                    binding = null;
+                                    binding = new AudioBinding(audio, signal);
+                                }
+
+                                while (ZBookLed.TakeMicKey())
+                                    if (binding.Microphone != null) binding.Microphone.ToggleMute();
+                                binding.Sync();
+                                retryDelay = 1000;
+
+                                if (WaitHandle.WaitAny(signals) == 0) break;
+                            }
+                            catch (Exception error)
+                            {
+                                if (!(error is COMException) && !(error is Win32Exception) &&
+                                    !(error is InvalidOperationException)) throw;
+                                if (binding != null) binding.Dispose();
+                                binding = null;
+                                if (error is COMException && audio != null)
+                                {
+                                    audio.Dispose();
+                                    audio = null;
+                                }
+                                while (ZBookLed.TakeMicKey()) { }
+                                // Endpoint or codec can be temporarily unavailable immediately after resume.
+                                int wake = WaitHandle.WaitAny(signals, retryDelay);
+                                if (wake == 0) break;
+                                retryDelay = Math.Min(retryDelay * 2, 16000);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (binding != null) binding.Dispose();
+                        if (audio != null) audio.Dispose();
+                    }
+                }
+                finally { ZBookLed.UnbindMicKey(); }
+            }
+        }
+    }
+
+    private sealed class AudioBinding : IDisposable
+    {
+        private readonly SafeFileHandle driver;
+        private readonly ZBookLed.AudioEndpoint speaker;
+        public readonly ZBookLed.AudioEndpoint Microphone;
+        private bool? lastSpeakerMute, lastMicMute;
+
+        public AudioBinding(ZBookLed.AudioDevices audio, Action signal)
+        {
+            driver = ZBookLed.Open(FindInterface());
+            try
+            {
+                speaker = audio.OpenCodecEndpoint(0, Codec, signal);
+                Microphone = audio.OpenCodecEndpoint(1, Codec, signal);
+                if (speaker == null && Microphone == null)
+                    throw new InvalidOperationException("No active Conexant speaker or microphone endpoint found.");
+            }
+            catch { Dispose(); throw; }
+        }
+
+        public void Sync()
+        {
+            SyncEndpoint(speaker, false, ref lastSpeakerMute);
+            SyncEndpoint(Microphone, true, ref lastMicMute);
+        }
+
+        private void SyncEndpoint(ZBookLed.AudioEndpoint endpoint, bool mic, ref bool? previous)
+        {
+            if (endpoint == null) return;
+            bool muted = endpoint.GetMute();
+            if (previous == muted) return;
+            ZBookLed.Sync(driver, mic, muted);
+            previous = muted;
+        }
+
+        public void Dispose()
+        {
+            if (Microphone != null) Microphone.Dispose();
+            if (speaker != null) speaker.Dispose();
+            driver.Dispose();
+        }
+    }
+}
