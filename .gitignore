@@ -1,1 +1,5 @@
 /build/
+
+# Local Codex files
+/.codex/
+/.agents/
