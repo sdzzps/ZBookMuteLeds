@@ -18,6 +18,12 @@ if not exist "build\" (
 )
 
 "%CSC%" /nologo /warnaserror /target:winexe /platform:x64 /optimize+ "/out:build\ZBookMuteLeds.exe" "src\ZBookMuteLeds.cs"
+if errorlevel 1 (
+    popd
+    exit /b 1
+)
+
+"%CSC%" /nologo /warnaserror /target:winexe /platform:x64 /optimize+ /define:CLASSIC "/out:build\ZBookMuteLeds.Classic.exe" "src\ZBookMuteLeds.cs"
 set "BUILD_RESULT=%ERRORLEVEL%"
 popd
 exit /b %BUILD_RESULT%

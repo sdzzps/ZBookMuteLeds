@@ -2,33 +2,44 @@
 
 [English](README.md)
 
-这是一个为 **HP ZBook Studio x360 G5** 编写的 Windows 小工具，用于恢复扬声器和麦克风的静音指示灯。按内置键盘的麦克风图标键，会切换 Windows 中内置麦克风的实际静音状态。标准 F8 保留原用途。
+这是一个为惠普 ZBook 笔记本电脑编写的小工具，用于恢复扬声器和麦克风静音 Fn 按钮及指示灯。
 
-程序通过 Windows Raw Input 接收键盘事件，通过 Core Audio 订阅静音状态，再调用已安装的 Conexant 驱动同步指示灯。用当前源码构建的版本通过扫描码序列识别麦克风图标键，在松开该键时切换静音。空闲时等待事件，普通打字无需等待程序处理。
+制造商提供的原生驱动在 Windows 11 的特定版本失效，此工具通过捕获键盘输入和原生驱动的API重新实现该功能，并且十分轻量化，仅占用很少的系统资源。
 
-## 使用
+## 选择版本
 
-- **已验证的环境**为 HP ZBook Studio x360 G5、Windows 11 x64、子系统 ID 为 `103C:844F` 的 Conexant ISST Audio，以及内置 `HPQ8002` 键盘。
-- **启动**时双击 [ZBookMuteLeds.exe](release/ZBookMuteLeds.exe)。程序在后台运行，每个 Windows 会话只保留一个实例。
-- **退出**时在项目根目录打开 PowerShell，运行 `Start-Process .\release\ZBookMuteLeds.exe -ArgumentList '--stop' -Wait`。
+从 v0.1.0 开始，本程序分为两个版本，区别为麦克风静音按钮(F8)的功能。
 
-随包提供的 EXE 未签名。灯控依赖 Conexant 的私有接口，更换机型或升级音频驱动后需重新验证。麦克风静音作用于 Windows 音频端点。
+| 版本 | 麦克风键控制什么 | 备注 |
+| --- | --- | --- |
+| **标准版** · `ZBookMuteLeds.exe` | Windows 的默认录音设备和默认通信设备 | 这是最接近原厂驱动的行为。当您希望该 F8 钮控制内置和外置麦克风时请选择标准版。|
+| **经典版** · `ZBookMuteLeds.Classic.exe` | 内置 Conexant 麦克风输入。| 该按钮将通过硬件ID和板载声卡绑定。当您只希望 F8 按钮控制内置麦克风及3.5mm输入时请选择经典版。|
 
-## 设置开机自启动
+Windows 系统允许分别指定默认录音设备和默认通信设备。标准版中，按键会将两者都静音，如果二者之一未静音或都未静音。所有目标均已静音时，按键会将它们都解除静音。两个默认角色指向同一输入时只切换一次。当且仅当二者都静音时，麦克风静音指示灯才点亮。
 
-程序会在您登录 Windows 后自动在后台运行。
+Classic 版只控制板载声卡的麦克风，无论它是否被指定为默认录音或通信设备。
 
-1. 将 `ZBookMuteLeds.exe` 放在一个固定的文件夹中。启动快捷方式会指向这份文件。
-2. 按 **Win + R** 打开「运行」，输入 `shell:startup` 并按 **Enter**。文件资源管理器会打开当前 Windows 用户的启动文件夹。
-3. 在启动文件夹空白处右键单击，选择 **新建 → 快捷方式**。点击 **浏览**，选中 `ZBookMuteLeds.exe`，然后点击 **下一步 → 完成**。
-4. 注销并重新登录 Windows。在 **任务管理器 → 详细信息** 中找到 `ZBookMuteLeds.exe`，即可确认程序已启动。
+两个版本中，都不会改变其他输入设备的静音状态。
 
-如果要为这台电脑上的所有用户启用，请在第 2 步输入 `shell:common startup`，并将快捷方式指向所有目标用户都能访问的程序文件，例如 `Program Files` 下的子文件夹中的 EXE。
+## 支持的设备
 
-如需取消自动启动，重新打开同一个启动文件夹并删除快捷方式。
+- HP ZBook Studio x360 G5（`103C:844F`）
+- HP ZBook 15 G5 （`103C:842A`, Thanks to @theodorthegreathe in [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1).）
 
-## 构建
+如果您希望您的设备获得支持，请在 [issue](https://github.com/sdzzps/ZBookMuteLeds/issues/new) 中提交您的硬件编号. 您可以借助 Agent 应用获取。
 
-在装有 .NET Framework 4.x 编译器的 Windows x64 上，从项目根目录运行 `build.cmd`。构建无需第三方包，产物位于 `build/ZBookMuteLeds.exe`。预编译文件的 SHA-256 见 [release/SHA256SUMS.txt](release/SHA256SUMS.txt)。
+## 启动和切换版本
 
-二次开发请参阅 [AGENTS.md](AGENTS.md)。
+1. 在 [GitHub Releases](https://github.com/sdzzps/ZBookMuteLeds/releases) 选择对应的 EXE，或[从源码构建](AGENTS.md#layout-and-build)。
+2. 双击 EXE，程序会在后台运行。
+3. 切换版本前，请先用 `--stop` 退出正在运行的版本，再启动另一个 EXE。两个版本都可以发送退出命令。例如，在标准版 EXE 所在的目录打开 PowerShell，运行以下命令。
+
+   ```powershell
+   Start-Process .\ZBookMuteLeds.exe -ArgumentList '--stop' -Wait
+   ```
+
+   如果您只下载了 Classic 版，把命令里的文件名换成 `ZBookMuteLeds.Classic.exe` 即可。
+
+## 登录时自动启动
+
+把选定的 EXE 放在固定目录。按 **Win + R**，输入 `shell:startup`，在打开的文件夹中为该 EXE 创建快捷方式。若要对所有用户启用，请改用 `shell:common startup`，并选用所有用户都能访问的 EXE。删除快捷方式即可取消自动启动。
