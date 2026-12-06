@@ -9,7 +9,7 @@ if not exist "%CSC%" (
     exit /b 1
 )
 
-if not exist "build\NUL" (
+if not exist "build\" (
     mkdir "build"
     if errorlevel 1 (
         popd

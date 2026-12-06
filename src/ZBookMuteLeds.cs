@@ -96,7 +96,8 @@ public static class ZBookLed
     private static Thread rawThread;
     private static uint rawThreadId;
     private static Exception rawStartupError;
-    private static bool micKeyDown;
+    private static bool micPrefixSeen;
+    private static bool standardF8Down;
     private static IntPtr internalKeyboard;
     private static int micPresses;
     private static Action micKeyPressed;
@@ -178,7 +179,8 @@ public static class ZBookLed
 
     public static void BindMicKey(Action onPress)
     {
-        micKeyDown = false;
+        micPrefixSeen = false;
+        standardF8Down = false;
         internalKeyboard = IntPtr.Zero;
         micPresses = 0;
         rawStartupError = null;
@@ -246,7 +248,8 @@ public static class ZBookLed
         if (message == 0x00FE && wParam.ToInt64() == 2 && lParam == internalKeyboard)
         {
             internalKeyboard = IntPtr.Zero;
-            micKeyDown = false;
+            micPrefixSeen = false;
+            standardF8Down = false;
         }
 
         if (message == 0x00FF) // WM_INPUT
@@ -259,20 +262,34 @@ public static class ZBookLed
                 int keyboard = (int)header;
                 ushort makeCode = BitConverter.ToUInt16(rawPacket, keyboard);
                 ushort flags = BitConverter.ToUInt16(rawPacket, keyboard + 2);
-                if (makeCode == 0x01 && (flags & 0x06) == 0x02 &&
-                    IsInternalKeyboard(new IntPtr(BitConverter.ToInt64(rawPacket, 8))))
+                bool extendedPrefix = makeCode == 0x01 && (flags & 0x06) == 0x02;
+                bool f8 = makeCode == 0x42 && (flags & 0x06) == 0 &&
+                    BitConverter.ToUInt16(rawPacket, keyboard + 6) == 0x77;
+                if ((extendedPrefix || f8) &&
+                    IsInternalKeyboard(new IntPtr(BitConverter.ToInt64(rawPacket, 8))) &&
+                    IsMicKeyRelease(extendedPrefix, (flags & 0x01) != 0))
                 {
-                    if ((flags & 0x01) != 0) micKeyDown = false;
-                    else if (!micKeyDown)
-                    {
-                        micKeyDown = true;
-                        Interlocked.Increment(ref micPresses);
-                        micKeyPressed();
-                    }
+                    Interlocked.Increment(ref micPresses);
+                    micKeyPressed();
                 }
             }
         }
         return DefWindowProc(window, message, wParam, lParam);
+    }
+
+    private static bool IsMicKeyRelease(bool extendedPrefix, bool released)
+    {
+        // Brightness keys also emit E0 01. The microphone key adds an F8 release.
+        if (extendedPrefix)
+        {
+            if (!released) micPrefixSeen = true;
+            return false;
+        }
+
+        bool micReleased = released && !standardF8Down && micPrefixSeen;
+        micPrefixSeen = false;
+        standardF8Down = !released;
+        return micReleased;
     }
 
     public static bool TakeMicKey()
