@@ -8,6 +8,10 @@ using Microsoft.Win32.SafeHandles;
 
 public static class ZBookLed
 {
+    private const int CaptureFlow = 1;
+    private const int ConsoleRole = 0;
+    private const int CommunicationsRole = 2;
+
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
     private class Enumerator { }
 
@@ -29,6 +33,7 @@ public static class ZBookLed
         void Activate(ref Guid iid, int context, IntPtr parameters,
             [MarshalAs(UnmanagedType.IUnknown)] out object endpoint);
         void OpenPropertyStore(uint access, out IPropertyStore properties);
+        void GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
     }
 
     [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),
@@ -370,12 +375,23 @@ public static class ZBookLed
     public sealed class DeviceEvents : IDeviceEvents
     {
         private readonly Action signal;
-        public DeviceEvents(Action signal) { this.signal = signal; }
+        private readonly bool followWindowsDefaults;
+
+        public DeviceEvents(Action signal, bool followWindowsDefaults)
+        {
+            this.signal = signal;
+            this.followWindowsDefaults = followWindowsDefaults;
+        }
 
         public int OnDeviceStateChanged(string id, uint state) { signal(); return 0; }
         public int OnDeviceAdded(string id) { signal(); return 0; }
         public int OnDeviceRemoved(string id) { signal(); return 0; }
-        public int OnDefaultDeviceChanged(int flow, int role, string id) { return 0; }
+        public int OnDefaultDeviceChanged(int flow, int role, string id)
+        {
+            if (followWindowsDefaults && flow == CaptureFlow &&
+                (role == ConsoleRole || role == CommunicationsRole)) signal();
+            return 0;
+        }
         public int OnPropertyValueChanged(string id, PropertyKey key) { return 0; }
     }
 
@@ -384,10 +400,10 @@ public static class ZBookLed
         private readonly IDevices devices = (IDevices)new Enumerator();
         private readonly DeviceEvents callback;
 
-        public AudioDevices(Action signal)
+        public AudioDevices(Action signal, bool followWindowsDefaults)
         {
             if (signal == null) return;
-            callback = new DeviceEvents(signal);
+            callback = new DeviceEvents(signal, followWindowsDefaults);
             try { devices.RegisterEndpointNotificationCallback(callback); }
             catch { Marshal.ReleaseComObject(devices); throw; }
         }
@@ -409,10 +425,7 @@ public static class ZBookLed
                     {
                         if (!MatchesCodec(device, codec)) continue;
                         if (match != null) throw new InvalidOperationException("More than one endpoint matches the Conexant codec.");
-                        Guid iid = typeof(IVolume).GUID;
-                        object endpoint;
-                        device.Activate(ref iid, 23, IntPtr.Zero, out endpoint);
-                        match = new AudioEndpoint(endpoint, signal);
+                        match = OpenEndpoint(device, signal);
                     }
                     finally { Marshal.ReleaseComObject(device); }
                 }
@@ -420,6 +433,63 @@ public static class ZBookLed
             }
             catch { if (match != null) match.Dispose(); throw; }
             finally { Marshal.ReleaseComObject(collection); }
+        }
+
+        public void OpenDefaultCaptureEndpoints(Action signal, out AudioEndpoint recording,
+            out AudioEndpoint communications)
+        {
+            recording = null;
+            communications = null;
+            IDevice recordingDevice = null, communicationsDevice = null;
+            try
+            {
+                recordingDevice = GetDefaultCaptureDevice(ConsoleRole);
+                communicationsDevice = GetDefaultCaptureDevice(CommunicationsRole);
+                bool sameDevice = false;
+                if (recordingDevice != null && communicationsDevice != null)
+                {
+                    string recordingId, communicationsId;
+                    recordingDevice.GetId(out recordingId);
+                    communicationsDevice.GetId(out communicationsId);
+                    sameDevice = string.Equals(recordingId, communicationsId, StringComparison.Ordinal);
+                }
+
+                if (recordingDevice != null) recording = OpenEndpoint(recordingDevice, signal);
+                if (communicationsDevice != null && !sameDevice)
+                    communications = OpenEndpoint(communicationsDevice, signal);
+            }
+            catch
+            {
+                if (recording != null) recording.Dispose();
+                recording = null;
+                throw;
+            }
+            finally
+            {
+                if (communicationsDevice != null) Marshal.ReleaseComObject(communicationsDevice);
+                if (recordingDevice != null) Marshal.ReleaseComObject(recordingDevice);
+            }
+        }
+
+        private IDevice GetDefaultCaptureDevice(int role)
+        {
+            IDevice device;
+            try { devices.GetDefaultAudioEndpoint(CaptureFlow, role, out device); }
+            catch (COMException error)
+            {
+                const int notFound = unchecked((int)0x80070490);
+                if (error.ErrorCode == notFound) return null;
+                throw;
+            }
+            return device;
+        }
+
+        private static AudioEndpoint OpenEndpoint(IDevice device, Action signal)
+        {
+            Guid iid = typeof(IVolume).GUID;
+            object endpoint;
+            device.Activate(ref iid, 23, IntPtr.Zero, out endpoint);
+            return new AudioEndpoint(endpoint, signal);
         }
 
         private static bool MatchesCodec(IDevice device, string codec)
@@ -475,9 +545,9 @@ public static class ZBookLed
             return muted;
         }
 
-        public void ToggleMute()
+        public void SetMute(bool muted)
         {
-            volume.SetMute(!GetMute(), IntPtr.Zero);
+            volume.SetMute(muted, IntPtr.Zero);
         }
 
         public void Dispose()
@@ -541,10 +611,22 @@ public static class ZBookLed
 
 internal static class ZBookMuteLedApp
 {
+    // Both editions and the original release share these per-session names.
     private const string RunMutex = @"Local\ZBookMuteLeds.103C844F.Running";
     private const string StopEvent = @"Local\ZBookMuteLeds.103C844F.Stop";
-    private const string Codec = @"INTELAUDIO\FUNC_01&VEN_14F1&DEV_20D0&SUBSYS_103C844F";
     private const string InterfaceGuid = "{a265f694-adb4-4205-a43c-19da17ef25e6}";
+#if CLASSIC
+    private static readonly bool FollowWindowsDefaults = false;
+#else
+    private static readonly bool FollowWindowsDefaults = true;
+#endif
+    private static readonly string[] SupportedCodecs =
+    {
+        @"INTELAUDIO\FUNC_01&VEN_14F1&DEV_20D0&SUBSYS_103C844F",
+#if CLASSIC
+        @"INTELAUDIO\FUNC_01&VEN_14F1&DEV_20D0&SUBSYS_103C842A",
+#endif
+    };
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(IntPtr owner, string text, string caption, uint type);
@@ -598,10 +680,9 @@ internal static class ZBookMuteLedApp
     [DllImport("cfgmgr32.dll", EntryPoint="CM_Get_Device_Interface_ListW", CharSet=CharSet.Unicode)]
     private static extern uint GetInterfaceList(ref Guid interfaceClass, IntPtr device, [Out] char[] list, uint size, uint flags);
 
-    private static string FindInterface()
+    private static string FindInterface(out string codec)
     {
         Guid id = new Guid(InterfaceGuid);
-        string prefix = @"\\?\" + Codec.Replace('\\', '#');
         const uint present = 0, bufferSmall = 0x1A;
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -613,21 +694,32 @@ internal static class ZBookMuteLedApp
             result = GetInterfaceList(ref id, IntPtr.Zero, buffer, size, present);
             if (result == bufferSmall) continue;
             if (result != 0) throw new InvalidOperationException("Cannot read the Conexant LED interface list.");
-            var matches = new string(buffer).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries)
-                .Where(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                       path.EndsWith(@"\adragentinterface", StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (matches.Length != 1)
-                throw new InvalidOperationException("Expected exactly one HP 103C:844F Conexant LED interface.");
-            return matches[0];
+            return SelectLedInterface(new string(buffer).Split(new[] { '\0' },
+                StringSplitOptions.RemoveEmptyEntries), out codec);
         }
         throw new InvalidOperationException("The Conexant device list changed during enumeration.");
+    }
+
+    private static string SelectLedInterface(string[] paths, out string codec)
+    {
+        var matches = (from path in paths
+                       where path.EndsWith(@"\adragentinterface", StringComparison.OrdinalIgnoreCase)
+                       from candidate in SupportedCodecs
+                       let prefix = @"\\?\" + candidate.Replace('\\', '#')
+                       where path.StartsWith(prefix + "#", StringComparison.OrdinalIgnoreCase) ||
+                           path.StartsWith(prefix + "&", StringComparison.OrdinalIgnoreCase)
+                       select new { Path = path, Codec = candidate }).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidOperationException("Expected exactly one supported HP Conexant LED interface.");
+        codec = matches[0].Codec;
+        return matches[0].Path;
     }
 
     private static void Run(EventWaitHandle stop)
     {
         if (stop == null)
         {
-            using (var audio = new ZBookLed.AudioDevices(null))
+            using (var audio = new ZBookLed.AudioDevices(null, FollowWindowsDefaults))
             using (var binding = new AudioBinding(audio, null))
                 binding.Sync();
             return;
@@ -662,7 +754,8 @@ internal static class ZBookMuteLedApp
                         {
                             try
                             {
-                                if (audio == null) audio = new ZBookLed.AudioDevices(requestRebind);
+                                if (audio == null)
+                                    audio = new ZBookLed.AudioDevices(requestRebind, FollowWindowsDefaults);
                                 bool needsRebind = Interlocked.Exchange(ref rebind, 0) != 0;
                                 if (binding == null || needsRebind)
                                 {
@@ -671,8 +764,9 @@ internal static class ZBookMuteLedApp
                                     binding = new AudioBinding(audio, signal);
                                 }
 
-                                while (ZBookLed.TakeMicKey())
-                                    if (binding.Microphone != null) binding.Microphone.ToggleMute();
+                                while (Thread.VolatileRead(ref rebind) == 0 && ZBookLed.TakeMicKey())
+                                    binding.ToggleMicrophones();
+                                if (Thread.VolatileRead(ref rebind) != 0) continue;
                                 binding.Sync();
                                 retryDelay = 1000;
 
@@ -712,32 +806,50 @@ internal static class ZBookMuteLedApp
     {
         private readonly SafeFileHandle driver;
         private readonly ZBookLed.AudioEndpoint speaker;
-        public readonly ZBookLed.AudioEndpoint Microphone;
+        private readonly ZBookLed.AudioEndpoint recording, communications;
         private bool? lastSpeakerMute, lastMicMute;
 
         public AudioBinding(ZBookLed.AudioDevices audio, Action signal)
         {
-            driver = ZBookLed.Open(FindInterface());
+            string codec;
+            driver = ZBookLed.Open(FindInterface(out codec));
             try
             {
-                speaker = audio.OpenCodecEndpoint(0, Codec, signal);
-                Microphone = audio.OpenCodecEndpoint(1, Codec, signal);
-                if (speaker == null && Microphone == null)
-                    throw new InvalidOperationException("No active Conexant speaker or microphone endpoint found.");
+                speaker = audio.OpenCodecEndpoint(0, codec, signal);
+                if (FollowWindowsDefaults)
+                    audio.OpenDefaultCaptureEndpoints(signal, out recording, out communications);
+                else
+                {
+                    recording = audio.OpenCodecEndpoint(1, codec, signal);
+                    if (speaker == null && recording == null)
+                        throw new InvalidOperationException("No active Conexant speaker or microphone endpoint found.");
+                }
             }
             catch { Dispose(); throw; }
         }
 
         public void Sync()
         {
-            SyncEndpoint(speaker, false, ref lastSpeakerMute);
-            SyncEndpoint(Microphone, true, ref lastMicMute);
+            if (speaker != null) SyncLed(false, speaker.GetMute(), ref lastSpeakerMute);
+            if (FollowWindowsDefaults || recording != null) SyncLed(true, AreMicrophonesMuted(), ref lastMicMute);
         }
 
-        private void SyncEndpoint(ZBookLed.AudioEndpoint endpoint, bool mic, ref bool? previous)
+        public void ToggleMicrophones()
         {
-            if (endpoint == null) return;
-            bool muted = endpoint.GetMute();
+            bool mute = !AreMicrophonesMuted();
+            if (recording != null) recording.SetMute(mute);
+            if (communications != null) communications.SetMute(mute);
+        }
+
+        private bool AreMicrophonesMuted()
+        {
+            return (recording != null || communications != null) &&
+                (recording == null || recording.GetMute()) &&
+                (communications == null || communications.GetMute());
+        }
+
+        private void SyncLed(bool mic, bool muted, ref bool? previous)
+        {
             if (previous == muted) return;
             ZBookLed.Sync(driver, mic, muted);
             previous = muted;
@@ -745,7 +857,8 @@ internal static class ZBookMuteLedApp
 
         public void Dispose()
         {
-            if (Microphone != null) Microphone.Dispose();
+            if (communications != null) communications.Dispose();
+            if (recording != null) recording.Dispose();
             if (speaker != null) speaker.Dispose();
             driver.Dispose();
         }
