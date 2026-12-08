@@ -31,7 +31,7 @@ Classic 版只控制板载声卡的麦克风，无论它是否被指定为默认
 **已验证的兼容机型**
 
 - HP ZBook Studio x360 G5（`103C:844F`）
-- HP ZBook 15 G5（`103C:842A`，感谢 @theodorthegreathe 在 [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1) 中的贡献）
+- HP ZBook 15 G5（`103C:842A`，感谢 @theodorthegreathe 提供 [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1) ）
 
 如果您的键盘 Fn 功能区和下图相同，那么能够兼容的可能性很大。
 
