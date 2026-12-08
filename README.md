@@ -13,7 +13,7 @@ Starting from v0.1.0., this tool comes in two editions. The only difference is w
 | Edition | What the microphone key controls | Notes |
 | --- | --- | --- |
 | **Standard** · `ZBookMuteLeds.exe` | The Windows default recording and communications inputs | It behaves much like the original driver. Choose Standard version if you want F8 button to control internal and external microphones. |
-| **Classic** · `ZBookMuteLeds.Classic.exe` | The built-in Conexant microphone input. | It is bound to the internal audio device by its hardware ID. Choose Classic version if you only want F8 button to control the internal microphone and 3.5mm input. |
+| **Classic** · `ZBookMuteLeds.Classic.exe` | The built-in microphone input. | At startup, Classic finds the input attached to the audio device that exposes the LED interface. Choose Classic version if you only want F8 button to control the internal microphone and 3.5 mm input. |
 
 Windows allows designating the default recording input and the default communications input separately. In the Standard edition, if at least one input is unmuted, pressing the key mutes both. If both inputs are muted, pressing it unmutes both. When both Windows defaults select the same input, the key toggles it once. The microphone mute light is on when and only when both default inputs are muted. 
 
@@ -21,13 +21,14 @@ In the Classic edition, the button only controls the internal microphone input, 
 
 Both editions leave other inputs alone.
 
-## Supported Device Models
+## Hardware compatibility
 
-- HP ZBook Studio x360 G5 (`103C:844F`)
-- HP ZBook 15 G5 (`103C:842A`, Thanks to @theodorthegreathe in [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1).
-) 
+- HP ZBook Studio x360 G5 (`103C:844F`) is the reference model.
+- HP ZBook 15 G5 (`103C:842A`) was reported by @theodorthegreathe, who tested their patch. This build still needs testing on that model. [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1)
 
-If you wish to get your device supported, please submit your hardware ID in [issue](https://github.com/sdzzps/ZBookMuteLeds/issues/new). You can obtain it using Agent apps. 
+Both editions detect the audio device locally at startup through its Conexant-compatible LED driver interface. The audio bus, codec ID, and subsystem vendor are unrestricted. Hardware testing so far covers `14F1:20D0`. Other codecs and boards still need testing to verify that their drivers accept the LED commands and that both LEDs respond correctly. The microphone key requires the internal HP keyboard identified as `ACPI\HPQ8002`.
+
+If the LED driver interface is missing or ambiguous, or Classic cannot find a unique active input on the codec, the app displays an error and exits. If your hardware does not work, please include the audio hardware ID and driver version in an [issue](https://github.com/sdzzps/ZBookMuteLeds/issues/new).
 
 ## Run and switch editions
 
