@@ -4,6 +4,11 @@
 
 A small Windows utility that restores the speaker and microphone mute Fn buttons and LEDs on certain models of HP ZBook laptops. 
 
+<h3 align="center">
+<img src="assets/muteKeys.png" width="400" >
+<br>
+</h3>
+
 HP’s original driver stopped working on some versions of Windows 11. This tool restores those functions by capturing keyboard inputs and using the original API. It is lightweight and uses minimal resource. 
 
 ## Choose an edition
@@ -25,6 +30,10 @@ Both editions leave other inputs alone.
 
 - HP ZBook Studio x360 G5 (`103C:844F`) is the reference model.
 - HP ZBook 15 G5 (`103C:842A`) was reported by @theodorthegreathe, who tested their patch. This build still needs testing on that model. [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1)
+
+If your keyboard Fn area layout looks like the image below, this tool is very likely to be compatible. 
+
+<img src="assets/keyboardLayout.png" >
 
 Both editions detect the audio device locally at startup through its Conexant-compatible LED driver interface. The audio bus, codec ID, and subsystem vendor are unrestricted. Hardware testing so far covers `14F1:20D0`. Other codecs and boards still need testing to verify that their drivers accept the LED commands and that both LEDs respond correctly. The microphone key requires the internal HP keyboard identified as `ACPI\HPQ8002`.
 

@@ -4,6 +4,11 @@
 
 这是一个为惠普 ZBook 笔记本电脑编写的小工具，用于恢复扬声器和麦克风静音 Fn 按钮及指示灯。
 
+<h3 align="center">
+<img src="assets/muteKeys.png" width="400" >
+<br>
+</h3>
+
 制造商提供的原生驱动在 Windows 11 的特定版本失效，此工具通过捕获键盘输入和原生驱动的API重新实现该功能，并且十分轻量化，仅占用很少的系统资源。
 
 ## 选择版本
@@ -25,6 +30,10 @@ Classic 版只控制板载声卡的麦克风，无论它是否被指定为默认
 
 - HP ZBook Studio x360 G5（`103C:844F`）是参考机型。
 - HP ZBook 15 G5（`103C:842A`）由 @theodorthegreathe 报告并测试了其补丁。当前构建仍需在该机型上测试。[Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1)
+
+如果您的键盘 Fn 功能区和下图相同，那么能够兼容的可能性很大。
+
+<img src="assets/keyboardLayout.png" >
 
 两个版本都在启动时通过本机提供的 Conexant 兼容 LED 驱动接口识别声卡。程序不限制声卡总线、编解码器 ID 或子系统厂商。目前的硬件测试覆盖 `14F1:20D0`。其他编解码器和主板仍需实测，确认驱动能接受 LED 控制请求，且两个静音灯均能正确响应。麦克风键需要设备 ID 为 `ACPI\HPQ8002` 的 HP 内置键盘。
 
