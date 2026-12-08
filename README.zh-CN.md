@@ -13,7 +13,7 @@
 | 版本 | 麦克风键控制什么 | 备注 |
 | --- | --- | --- |
 | **标准版** · `ZBookMuteLeds.exe` | Windows 的默认录音设备和默认通信设备 | 这是最接近原厂驱动的行为。当您希望该 F8 钮控制内置和外置麦克风时请选择标准版。|
-| **经典版** · `ZBookMuteLeds.Classic.exe` | 内置 Conexant 麦克风输入。| 该按钮将通过硬件ID和板载声卡绑定。当您只希望 F8 按钮控制内置麦克风及3.5mm输入时请选择经典版。|
+| **经典版** · `ZBookMuteLeds.Classic.exe` | 内置麦克风输入。| 经典版在启动时查找提供 LED 接口的声卡所对应的录音端点。当您只希望 F8 按钮控制内置麦克风及 3.5 mm 输入时请选择经典版。|
 
 Windows 系统允许分别指定默认录音设备和默认通信设备。标准版中，按键会将两者都静音，如果二者之一未静音或都未静音。所有目标均已静音时，按键会将它们都解除静音。两个默认角色指向同一输入时只切换一次。当且仅当二者都静音时，麦克风静音指示灯才点亮。
 
@@ -21,12 +21,14 @@ Classic 版只控制板载声卡的麦克风，无论它是否被指定为默认
 
 两个版本中，都不会改变其他输入设备的静音状态。
 
-## 支持的设备
+## 硬件兼容性
 
-- HP ZBook Studio x360 G5（`103C:844F`）
-- HP ZBook 15 G5 （`103C:842A`, Thanks to @theodorthegreathe in [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1).）
+- HP ZBook Studio x360 G5（`103C:844F`）是参考机型。
+- HP ZBook 15 G5（`103C:842A`）由 @theodorthegreathe 报告并测试了其补丁。当前构建仍需在该机型上测试。[Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1)
 
-如果您希望您的设备获得支持，请在 [issue](https://github.com/sdzzps/ZBookMuteLeds/issues/new) 中提交您的硬件编号. 您可以借助 Agent 应用获取。
+两个版本都在启动时通过本机提供的 Conexant 兼容 LED 驱动接口识别声卡。程序不限制声卡总线、编解码器 ID 或子系统厂商。目前的硬件测试覆盖 `14F1:20D0`。其他编解码器和主板仍需实测，确认驱动能接受 LED 控制请求，且两个静音灯均能正确响应。麦克风键需要设备 ID 为 `ACPI\HPQ8002` 的 HP 内置键盘。
+
+如果找不到唯一的 LED 驱动接口，或经典版找不到声卡上唯一的活动录音端点，程序会弹窗报错并退出。如果您的设备无法使用，请在 [issue](https://github.com/sdzzps/ZBookMuteLeds/issues/new) 中附上声卡硬件 ID 和驱动版本。
 
 ## 启动和切换版本
 

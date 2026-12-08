@@ -1,6 +1,5 @@
 using System;
 using System.ComponentModel;
-using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Runtime.InteropServices;
@@ -340,6 +339,42 @@ public static class ZBookLed
         public uint Id;
     }
 
+    private static readonly PropertyKey DeviceInstanceId = new PropertyKey
+    {
+        Format = new Guid("78C34FC8-104A-4ACA-9EA4-524D52996E57"),
+        Id = 256 // DEVPKEY_Device_InstanceId / PKEY_Device_InstanceId
+    };
+
+    [DllImport("cfgmgr32.dll", EntryPoint="CM_Get_Device_Interface_PropertyW", CharSet=CharSet.Unicode)]
+    private static extern uint GetInterfaceProperty(string path, ref PropertyKey key, out uint type,
+        [Out] char[] buffer, ref uint size, uint flags);
+
+    [DllImport("cfgmgr32.dll", EntryPoint="CM_Locate_DevNodeW", CharSet=CharSet.Unicode)]
+    private static extern uint LocateDevNode(out uint device, string instanceId, uint flags);
+
+    [DllImport("cfgmgr32.dll", EntryPoint="CM_Get_Parent")]
+    private static extern uint GetParent(out uint parent, uint device, uint flags);
+
+    internal static string GetInterfaceOwner(string path)
+    {
+        var buffer = new char[200]; // MAX_DEVICE_ID_LEN, including the null terminator.
+        uint size = (uint)buffer.Length * sizeof(char);
+        uint type;
+        var key = DeviceInstanceId;
+        const uint stringProperty = 0x12; // DEVPROP_TYPE_STRING
+        if (GetInterfaceProperty(path, ref key, out type, buffer, ref size, 0) != 0 || type != stringProperty)
+            throw new InvalidOperationException("Cannot identify the device that owns the Conexant LED interface.");
+        return new string(buffer).TrimEnd('\0');
+    }
+
+    internal static uint FindCodec(string instanceId)
+    {
+        uint codec;
+        if (LocateDevNode(out codec, instanceId, 0) != 0)
+            throw new InvalidOperationException("The Conexant device that owns the LED interface is unavailable.");
+        return codec;
+    }
+
     [ComVisible(true), Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"),
      InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     public interface IDeviceEvents
@@ -408,7 +443,7 @@ public static class ZBookLed
             catch { Marshal.ReleaseComObject(devices); throw; }
         }
 
-        public AudioEndpoint OpenCodecEndpoint(int flow, string codec, Action signal)
+        public AudioEndpoint OpenCodecEndpoint(int flow, uint codec, Action signal)
         {
             IDeviceCollection collection;
             devices.EnumAudioEndpoints(flow, 1, out collection); // DEVICE_STATE_ACTIVE
@@ -492,13 +527,17 @@ public static class ZBookLed
             return new AudioEndpoint(endpoint, signal);
         }
 
-        private static bool MatchesCodec(IDevice device, string codec)
+        private static bool MatchesCodec(IDevice device, uint codec)
         {
-            var key = new PropertyKey
-            {
-                Format = new Guid("A8B865DD-2E3D-4094-AD97-E593A70C75D6"),
-                Id = 8 // DEVPKEY_Device_MatchingDeviceId
-            };
+            string instanceId = GetEndpointInstanceId(device);
+            uint endpoint, parent;
+            return LocateDevNode(out endpoint, instanceId, 0) == 0 &&
+                GetParent(out parent, endpoint, 0) == 0 && parent == codec;
+        }
+
+        private static string GetEndpointInstanceId(IDevice device)
+        {
+            var key = DeviceInstanceId;
             IPropertyStore properties;
             device.OpenPropertyStore(0, out properties);
             try
@@ -508,12 +547,18 @@ public static class ZBookLed
                 try
                 {
                     const ushort wideString = 31;
-                    return value.Type == wideString && value.String != IntPtr.Zero &&
-                        string.Equals(Marshal.PtrToStringUni(value.String), codec, StringComparison.OrdinalIgnoreCase);
+                    if (value.Type == wideString && value.String != IntPtr.Zero)
+                        return Marshal.PtrToStringUni(value.String);
                 }
                 finally { PropVariantClear(ref value); }
             }
             finally { Marshal.ReleaseComObject(properties); }
+
+            // Some endpoint stores omit PKEY_Device_InstanceId. Windows registers
+            // the endpoint's opaque Core Audio ID under its MMDEVAPI PnP enumerator.
+            string id;
+            device.GetId(out id);
+            return @"SWD\MMDEVAPI\" + id;
         }
 
         public void Dispose()
@@ -620,14 +665,6 @@ internal static class ZBookMuteLedApp
 #else
     private static readonly bool FollowWindowsDefaults = true;
 #endif
-    private static readonly string[] SupportedCodecs =
-    {
-        @"INTELAUDIO\FUNC_01&VEN_14F1&DEV_20D0&SUBSYS_103C844F",
-#if CLASSIC
-        @"INTELAUDIO\FUNC_01&VEN_14F1&DEV_20D0&SUBSYS_103C842A",
-#endif
-    };
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(IntPtr owner, string text, string caption, uint type);
 
@@ -680,7 +717,7 @@ internal static class ZBookMuteLedApp
     [DllImport("cfgmgr32.dll", EntryPoint="CM_Get_Device_Interface_ListW", CharSet=CharSet.Unicode)]
     private static extern uint GetInterfaceList(ref Guid interfaceClass, IntPtr device, [Out] char[] list, uint size, uint flags);
 
-    private static string FindInterface(out string codec)
+    private static string FindInterface()
     {
         Guid id = new Guid(InterfaceGuid);
         const uint present = 0, bufferSmall = 0x1A;
@@ -695,24 +732,25 @@ internal static class ZBookMuteLedApp
             if (result == bufferSmall) continue;
             if (result != 0) throw new InvalidOperationException("Cannot read the Conexant LED interface list.");
             return SelectLedInterface(new string(buffer).Split(new[] { '\0' },
-                StringSplitOptions.RemoveEmptyEntries), out codec);
+                StringSplitOptions.RemoveEmptyEntries));
         }
         throw new InvalidOperationException("The Conexant device list changed during enumeration.");
     }
 
-    private static string SelectLedInterface(string[] paths, out string codec)
+    private static string SelectLedInterface(string[] paths)
     {
-        var matches = (from path in paths
-                       where path.EndsWith(@"\adragentinterface", StringComparison.OrdinalIgnoreCase)
-                       from candidate in SupportedCodecs
-                       let prefix = @"\\?\" + candidate.Replace('\\', '#')
-                       where path.StartsWith(prefix + "#", StringComparison.OrdinalIgnoreCase) ||
-                           path.StartsWith(prefix + "&", StringComparison.OrdinalIgnoreCase)
-                       select new { Path = path, Codec = candidate }).ToArray();
-        if (matches.Length != 1)
-            throw new InvalidOperationException("Expected exactly one supported HP Conexant LED interface.");
-        codec = matches[0].Codec;
-        return matches[0].Path;
+        string match = null;
+        foreach (string path in paths)
+        {
+            if (!path.EndsWith(@"\adragentinterface", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (match != null)
+                throw new InvalidOperationException("More than one Conexant LED interface was found.");
+            match = path;
+        }
+        if (match == null)
+            throw new InvalidOperationException("No Conexant LED interface was found. Check that the audio driver providing this interface is installed and enabled.");
+        return match;
     }
 
     private static void Run(EventWaitHandle stop)
@@ -750,6 +788,11 @@ internal static class ZBookMuteLedApp
                     int retryDelay = 1000;
                     try
                     {
+                        if (stop.WaitOne(0)) return;
+                        audio = new ZBookLed.AudioDevices(requestRebind, FollowWindowsDefaults);
+                        binding = new AudioBinding(audio, signal);
+                        binding.Sync();
+
                         while (!stop.WaitOne(0))
                         {
                             try
@@ -811,8 +854,10 @@ internal static class ZBookMuteLedApp
 
         public AudioBinding(ZBookLed.AudioDevices audio, Action signal)
         {
-            string codec;
-            driver = ZBookLed.Open(FindInterface(out codec));
+            string path = FindInterface();
+            string instanceId = ZBookLed.GetInterfaceOwner(path);
+            uint codec = ZBookLed.FindCodec(instanceId);
+            driver = ZBookLed.Open(path);
             try
             {
                 speaker = audio.OpenCodecEndpoint(0, codec, signal);
@@ -821,8 +866,8 @@ internal static class ZBookMuteLedApp
                 else
                 {
                     recording = audio.OpenCodecEndpoint(1, codec, signal);
-                    if (speaker == null && recording == null)
-                        throw new InvalidOperationException("No active Conexant speaker or microphone endpoint found.");
+                    if (recording == null)
+                        throw new InvalidOperationException("No active recording endpoint belongs to the audio device that owns the LED interface. Check that the built-in microphone is enabled.");
                 }
             }
             catch { Dispose(); throw; }
