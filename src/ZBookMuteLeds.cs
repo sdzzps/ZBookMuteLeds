@@ -643,10 +643,9 @@ public static class ZBookLed
         }
     }
 
-    public static void Sync(SafeFileHandle device, bool mic, bool muted)
+    public static void Sync(SafeFileHandle device, uint pin, bool muted)
     {
         // Matches the original MicTray command: two DWORDs, level followed by pin.
-        uint pin = mic ? 5u : 4u;
         uint[] request = { muted ? 1u : 0u, pin };
         uint returned;
         if (!DeviceIoControl(device, 0x2207BC, request, 8, IntPtr.Zero, 0, out returned, IntPtr.Zero))
@@ -753,6 +752,45 @@ internal static class ZBookMuteLedApp
         return match;
     }
 
+    private static void SelectMuteLedPins(string instanceId, out uint speakerPin, out uint micPin)
+    {
+        string subsystem = Array.Find(instanceId.Split('\\', '&'),
+            part => part.StartsWith("SUBSYS_", StringComparison.OrdinalIgnoreCase));
+        // The Conexant mappings and their Windows, Linux, or predicted evidence are in AGENTS.md.
+        switch ((subsystem ?? string.Empty).ToUpperInvariant())
+        {
+            case "SUBSYS_103C814F":
+            case "SUBSYS_103C822C":
+            case "SUBSYS_103C822E":
+            case "SUBSYS_103C8231":
+            case "SUBSYS_103C8234":
+            case "SUBSYS_103C826B":
+            case "SUBSYS_103C828C":
+            case "SUBSYS_103C836E":
+            case "SUBSYS_103C8370":
+            case "SUBSYS_103C8377":
+            case "SUBSYS_103C837B":
+            case "SUBSYS_103C837D":
+            case "SUBSYS_103C837F":
+            case "SUBSYS_103C83B2":
+            case "SUBSYS_103C83B3":
+            case "SUBSYS_103C83D3":
+            case "SUBSYS_103C8402":
+            case "SUBSYS_103C84D8":
+                speakerPin = 0;
+                micPin = 1;
+                break;
+            case "SUBSYS_103C8427":
+            case "SUBSYS_103C842A":
+            case "SUBSYS_103C842D":
+            case "SUBSYS_103C844F":
+            default:
+                speakerPin = 4;
+                micPin = 5;
+                break;
+        }
+    }
+
     private static void Run(EventWaitHandle stop)
     {
         if (stop == null)
@@ -850,12 +888,14 @@ internal static class ZBookMuteLedApp
         private readonly SafeFileHandle driver;
         private readonly ZBookLed.AudioEndpoint speaker;
         private readonly ZBookLed.AudioEndpoint recording, communications;
+        private readonly uint speakerLedPin, micLedPin;
         private bool? lastSpeakerMute, lastMicMute;
 
         public AudioBinding(ZBookLed.AudioDevices audio, Action signal)
         {
             string path = FindInterface();
             string instanceId = ZBookLed.GetInterfaceOwner(path);
+            SelectMuteLedPins(instanceId, out speakerLedPin, out micLedPin);
             uint codec = ZBookLed.FindCodec(instanceId);
             driver = ZBookLed.Open(path);
             try
@@ -875,8 +915,8 @@ internal static class ZBookMuteLedApp
 
         public void Sync()
         {
-            if (speaker != null) SyncLed(false, speaker.GetMute(), ref lastSpeakerMute);
-            if (FollowWindowsDefaults || recording != null) SyncLed(true, AreMicrophonesMuted(), ref lastMicMute);
+            if (speaker != null) SyncLed(speakerLedPin, speaker.GetMute(), ref lastSpeakerMute);
+            if (FollowWindowsDefaults || recording != null) SyncLed(micLedPin, AreMicrophonesMuted(), ref lastMicMute);
         }
 
         public void ToggleMicrophones()
@@ -893,10 +933,10 @@ internal static class ZBookMuteLedApp
                 (communications == null || communications.GetMute());
         }
 
-        private void SyncLed(bool mic, bool muted, ref bool? previous)
+        private void SyncLed(uint pin, bool muted, ref bool? previous)
         {
             if (previous == muted) return;
-            ZBookLed.Sync(driver, mic, muted);
+            ZBookLed.Sync(driver, pin, muted);
             previous = muted;
         }
 
