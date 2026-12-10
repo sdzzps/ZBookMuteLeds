@@ -37,7 +37,7 @@ Classic 版只控制板载声卡的麦克风，无论它是否被指定为默认
 
 <img src="assets/keyboardLayout.png" >
 
-您也可以查看[可能兼容的机型表](AGENTS.md#mute-led-mappings)。其中部分机型尚未实测，表内的硬件 ID 和指示灯映射根据公开资料确认或推测。
+您也可以查看其他机型的 [GPIO 映射和兼容性说明](AGENTS.md#mute-led-mappings)。表内标有推测的 GPIO 映射，以及当前版本尚未适配的键盘布局。
 
 两个版本都通过 Conexant 兼容的 LED 驱动接口识别声卡。程序优先使用原厂 MicTray 配置中的扬声器和麦克风 GPIO，两项均有效才采用，否则按音频子系统 ID 查表。遇到未知机型时，程序会尝试用 GPIO4 控制扬声器静音灯、用 GPIO5 控制麦克风静音灯。
 

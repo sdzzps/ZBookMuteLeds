@@ -17,21 +17,32 @@
 
 ## Input, audio, and hardware
 
-- The app registers keyboard Raw Input on a dedicated message thread. Only the extended `E0 01` scan code from the internal `ACPI\HPQ8002` keyboard can request a microphone toggle. Keep standard F8 and ordinary keyboard input available. Avoid synchronous keyboard hooks. Keep the input callback brief, and perform audio and driver work on the worker side.
-- Both editions match the speaker endpoint to the codec selected by the LED driver interface. Standard uses the `eConsole` and `eCommunications` capture roles, deduplicates endpoint IDs, and rebinds when either role changes. The mic LED is on when there is at least one target and all targets are muted. Classic requires a single active capture endpoint matching the selected codec. It ignores changes to default roles and uses the board's current capture input. When a 3.5 mm headset shares the board's endpoint, Classic follows that endpoint.
+- The app runs as a user-mode process in an interactive session. Keep standard F8 and ordinary keyboard input available. Keep Raw Input on its dedicated message thread, keep the callback brief, and do audio and driver work on the worker side. Avoid synchronous keyboard hooks. Keep keyboard events out of logs and avoid changing driver signing or system security settings.
 - Mute callbacks and device or resume notifications wake the worker. Keep the healthy idle path event-driven, and release audio subscriptions before disposing of their COM objects.
-- Both editions select a unique present Conexant LED interface by its interface class and reference string, resolve its owning PnP instance, and match Core Audio endpoints through their PnP parent. Selection is independent of the audio bus, codec ID, and subsystem vendor. Initial binding or synchronization failures go to the startup error dialog. After successful startup, transient failures use the worker's recovery loop.
 - HP ZBook Studio x360 G5 (`103C:844F`) is the reference model. The contributor tested their patch on the HP ZBook 15 G5 (`103C:842A`). Testing this build on that machine is pending. [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1)
-- Both editions first read the OEM MicTray settings under HKLM\SOFTWARE\Conexant\MicTray\HotKey. Check the 64-bit registry view first, then the 32-bit view. A valid pair in one view has distinct DWORD pin indices from 0 through 7, with PlaybackGPIO for the speaker LED and CaptureGPIO for the microphone LED. Otherwise select the pins using the subsystem ID of the device that owns the Conexant LED interface. The runtime table includes the confirmed and predicted Conexant mappings below. Unlisted or missing subsystem IDs use GPIO4 for the speaker-mute LED and GPIO5 for the microphone-mute LED. Realtek entries document their own driver behavior. Adding another platform requires verifying its codec, endpoint identity, keyboard scan code, and LED wiring. Retest after changing the audio driver.
-- The app runs as a user-mode process in an interactive session. Both editions share the same session-scoped mutex and stop event, including the names used by the earlier release. Preserve the `--stop` and `--once` options. Keep keyboard events out of logs and avoid changing driver signing or system security settings.
+- Adding another platform requires verifying its codec, endpoint identity, keyboard scan code, and LED wiring. Retest after changing the audio driver.
+
+### Device discovery and LED control
+
+1. `Main()` uses the session-scoped `RunMutex` (`Local\ZBookMuteLeds.103C844F.Running`) and `StopEvent` (`Local\ZBookMuteLeds.103C844F.Stop`) for both editions. `Run(stop)` registers resume notifications and calls `BindMicKey()` before creating `AudioDevices` and `AudioBinding`. `--once` calls `Run(null)` for one LED synchronization. `--stop` signals the existing instance. Preserve these options and the shared object names.
+2. `AudioBinding` calls `FindInterface()`, which uses the fixed Conexant interface class GUID `{a265f694-adb4-4205-a43c-19da17ef25e6}`. `GetInterfaceListSize()` and `GetInterfaceList()` call `CM_Get_Device_Interface_List_SizeW` and `CM_Get_Device_Interface_ListW` for present interfaces. `SelectLedInterface()` requires exactly one path ending in `\adragentinterface`. The ZBook 15 G5 patch in Issue #1 uses the same identifiers as the reference ZBook.
+3. `ZBookLed.GetInterfaceOwner(path)` reads `DEVPKEY_Device_InstanceId` through `CM_Get_Device_Interface_PropertyW`. The resulting PnP instance ID identifies the device that owns the LED interface. `SelectMuteLedPins()` uses that ID for the subsystem fallback.
+4. `SelectMuteLedPins()` calls `TryReadMicTrayPins()` on `HKLM\SOFTWARE\Conexant\MicTray\HotKey` in the 64-bit view, then the 32-bit view. `PlaybackGPIO` selects the speaker LED and `CaptureGPIO` selects the mic LED. A valid pair consists of distinct DWORD values from 0 through 7 in one registry view. The MicTray key is machine-wide, so its values can come from an earlier driver installation. If neither view provides a valid pair, use the owner instance's `SUBSYS_` token and the runtime mapping. A missing or unlisted subsystem uses speaker GPIO4 and mic GPIO5. `AudioBinding` stores the selected values as `speakerLedPin` and `micLedPin`.
+5. After pin selection, `ZBookLed.FindCodec()` resolves the owner to a devnode via `CM_Locate_DevNodeW`. `ZBookLed.Open()` opens the interface path with `CreateFileW`. `OpenCodecEndpoint()` selects the speaker endpoint in both editions and the single active capture endpoint in Classic. `MatchesCodec()` checks that the endpoint's direct PnP parent is the LED interface owner. `GetEndpointInstanceId()` falls back to `SWD\MMDEVAPI\` plus the Core Audio endpoint ID if the instance property is unavailable. Standard calls `OpenDefaultCaptureEndpoints()` for `eConsole` and `eCommunications`, deduplicates matching IDs, and rebinds when either role changes. Classic follows the board's active capture endpoint, including a 3.5 mm headset when it shares that endpoint.
+6. `OnRawMessage()` uses `IsInternalKeyboard()` to match `\\?\ACPI#HPQ8002#` and `IsMicKeyRelease()` to recognize `E0 01` followed by the qualifying F8 release. The worker consumes the event with `TakeMicKey()` and calls `AudioBinding.ToggleMicrophones()` on the bound Core Audio capture targets.
+7. `AudioBinding.Sync()` reads the speaker mute state and uses `AreMicrophonesMuted()` for the mic LED. The mic LED is on when at least one capture target exists and all targets are muted. `SyncLed()` writes changes through `ZBookLed.Sync()`. The Conexant `DeviceIoControl` request `0x2207BC` sends two DWORDs, the level (1 for muted, 0 otherwise) followed by the GPIO pin.
+
+Startup and audio-device or resume rebinding repeat the interface and GPIO lookup. The app keeps results in the active binding for the current process. Initial binding or synchronization failures go to the startup error dialog. After a successful start, transient failures use the worker's recovery loop.
+
+If the fixed class GUID yields no interface on a reported device, a read-only probe can enumerate interface classes with `CM_Enumerate_Classes`, then inspect `DEVPKEY_DeviceInterface_ReferenceString` and PnP ownership on the returned interfaces. Verify the driver's LED command and physical output before treating a different interface with the same reference name as compatible.
 
 ## Mute LED mappings
 
 **Confirmed** means both LED controls were observed on hardware or are specified by a Linux driver entry for that subsystem. The evidence column identifies which. Linux entries describe the codec mapping. Windows support still requires checking the Conexant LED interface, both physical LEDs, and the hotkey. **Predicted** means the mapping is inferred from related hardware and needs model-specific verification.
 
-GPIO numbers below are pin indices. For example, `0 / 1` corresponds to Linux masks `0x01 / 0x02`, and `4 / 5` corresponds to `0x10 / 0x20`. Match the codec and full audio subsystem ID of the LED interface owner. The model name, keyboard ID, and F5/F8 labels alone are insufficient to determine the LED wiring. The ProBook 4x0 G4 models listed here use a different action-key layout, with mic mute on F10. [HP ProBook 4x0 G4 QuickSpecs][probook-g4-keys]
+GPIO numbers below are pin indices. For example, `0 / 1` corresponds to Linux masks `0x01 / 0x02`, and `4 / 5` corresponds to `0x10 / 0x20`. Match the codec and full audio subsystem ID of the LED interface owner. The model name, keyboard ID, and F5/F8 labels alone are insufficient to determine the LED wiring.
 
-| HP model | Audio subsystem ID | Speaker / mic LED | Status | Evidence |
+| HP model | Audio subsystem ID | Speaker / mic LED | GPIO status | Evidence |
 | --- | --- | --- | --- | --- |
 | ZBook Studio x360 G5 | `103C:844F` | GPIO 4 / 5 | Confirmed | Both physical LEDs observed on Windows. [Linux Conexant driver][linux-conexant] agrees. |
 | ZBook 15 G5 | `103C:842A` | GPIO 4 / 5 | Confirmed | Contributor reported LED sync with their patch. The current build still needs testing. [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1) |
@@ -41,27 +52,57 @@ GPIO numbers below are pin indices. For example, `0 / 1` corresponds to Linux ma
 | ProBook 440 G5 | `103C:837B` | GPIO 0 / 1 | Confirmed | CX8200. [Linux upstream patch][probook-440-g5-patch] |
 | ProBook 455 G5 | `103C:836E` | GPIO 0 / 1 | Confirmed | [Linux Conexant driver][linux-conexant] |
 | ProBook 470 G5 | `103C:837F` | GPIO 0 / 1 | Confirmed | [Linux Conexant driver][linux-conexant] |
-| ProBook 440 G4 | `103C:822E` | GPIO 0 / 1 | Confirmed | [Linux Conexant driver][linux-conexant] |
-| ProBook 450 G4 | `103C:8231` | GPIO 0 / 1 | Confirmed | [Linux Conexant driver][linux-conexant] |
 | ProBook 640 G4 | `103C:83D3` | GPIO 0 / 1 | Confirmed | Linux dock fixup applies the GPIO mapping. [Linux Conexant driver][linux-conexant] |
 | ProBook 645 G4 | `103C:8402` | GPIO 0 / 1 | Confirmed | [Linux Conexant driver][linux-conexant] |
 | EliteBook 840 G4 | `103C:828C` | GPIO 0 / 1 | Confirmed | Linux dock fixup applies the GPIO mapping. [Linux Conexant driver][linux-conexant] |
 | EliteBook 830 G5 | `103C:83B3` | GPIO 0 / 1 | Confirmed | Linux dock fixup applies the GPIO mapping. [Linux Conexant driver][linux-conexant] |
 | EliteBook 840 G5 | `103C:83B2` | GPIO 0 / 1 | Confirmed | Linux dock fixup applies the GPIO mapping. [Linux Conexant driver][linux-conexant] |
-| ProBook 430 G8 | `103C:87DF` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux patch](https://lkml.indiana.edu/hypermail/linux/kernel/2411.3/07158.html) and [GPIO functions][realtek-gpio] |
-| ProBook 650 G8 | `103C:8805` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux device table][realtek-g8] and [GPIO functions][realtek-gpio] |
-| ProBook 440 G9 | `103C:89A4`, `103C:8AA0` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux device table][realtek-g9] and [GPIO functions][realtek-gpio] |
-| ProBook 450 G9 | `103C:89A6`, `103C:8AA3` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux device table][realtek-g9] and [GPIO functions][realtek-gpio] |
-| ProBook 440 G6 | `103C:8537` | Codec coefficient / VREF | Confirmed | Realtek ALC236, with a separate control for each LED. [Linux device table][realtek-g6] and [LED functions][realtek-vref] |
 | ProBook 430 G5 | `103C:8377` | GPIO 0 / 1 | Predicted | CX8200 and Quanta X8B board family, as on the 440 G5. Confirm the exact subsystem on the reported laptop. [Hardware scan][probook-430-g5-scan] and [board index][quanta-x8b] |
 | ProBook 450 G5 | `103C:837D` | GPIO 0 / 1 | Predicted | Same CX8200 as the 470 G5 and the same F5/F8 functions as the 430 G5. [Hardware scan][probook-450-g5-scan] and [QuickSpecs][probook-450-g5-keys] |
 | ProBook 455 G5 | `103C:8370` | GPIO 0 / 1 | Predicted | Same model name and CX8200 as `836E`. [HP board list][hp-board-list] and [hardware scan][probook-455-g5-scan] |
 | ProBook x360 440 G1 | `103C:84D8` | GPIO 0 / 1 | Predicted | CX8200 and `HPQ8002` in the hardware scan, with the same F5/F8 functions as the 440 G5. [Hardware scan][probook-x360-scan] and [QuickSpecs][probook-x360-keys] |
 | ZBook 17 G5 | `103C:842D` | GPIO 4 / 5 | Predicted | Same `14F1:20D0` codec as the ZBook 15 G5. HP distributes one driver pack for both models. [Hardware scan][zbook-17-g5-scan] and [HP driver pack][zbook-15-17-pack] |
-| ProBook 430 G4 | `103C:822C` | GPIO 0 / 1 | Predicted | Related to the same-generation 440 G4. [Hardware ID][probook-430-g4-id] and [family QuickSpecs][probook-g4-keys] |
-| ProBook 470 G4 | `103C:8234` | GPIO 0 / 1 | Predicted | Related to the same-generation 450 G4. [Hardware ID][probook-470-g4-id] and [family QuickSpecs][probook-g4-keys] |
+
+### ProBooks with F10 microphone mute
+
+The current app expects the ZBook F8 microphone-mute sequence. The models below use an F10 microphone-mute layout and are marked **Not compatible** with the current app. The GPIO evidence describes speaker and microphone LED pins, which still need Windows verification. Raw Input for these keyboards has yet to be captured. [HP ProBook 4x0 G3 QuickSpecs][probook-g3-keys] · [HP ProBook 4x0 G4 QuickSpecs][probook-g4-keys]
+
+| HP model | Audio subsystem ID | Speaker / mic LED | GPIO status | App compatibility | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| ProBook 430 G3 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | Nearby 430 G4 mapping and [G3 QuickSpecs][probook-g3-keys]. |
+| ProBook 430 G4 | `103C:822C` | GPIO 0 / 1 | Predicted | Not compatible | Same-generation 440 G4. [Hardware ID][probook-430-g4-id] |
+| ProBook 440 G3 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | Nearby 440 G4 mapping and [G3 QuickSpecs][probook-g3-keys]. |
+| ProBook 440 G4 | `103C:822E` | GPIO 0 / 1 | Confirmed | Not compatible | [Linux Conexant driver][linux-conexant] |
+| ProBook 445 G3 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | Nearby 440 G4 mapping. The codec and pins remain unverified. |
+| ProBook 450 G3 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | Nearby 450 G4 mapping and [G3 QuickSpecs][probook-g3-keys]. |
+| ProBook 450 G4 | `103C:8231` | GPIO 0 / 1 | Confirmed | Not compatible | [Linux Conexant driver][linux-conexant] |
+| ProBook 455 G3 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | Nearby 455 G5 mapping and [455 G3 QuickSpecs][probook-455-g3-keys]. |
+| ProBook 455 G4 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | Nearby 455 G5 mapping and [455 G4 QuickSpecs][probook-455-g4-keys]. |
+| ProBook 470 G4 | `103C:8234` | GPIO 0 / 1 | Predicted | Not compatible | Same-generation 450 G4. [Hardware ID][probook-470-g4-id] |
+| ProBook 640 G2 | `103C:80FD` | GPIO 0 / 1 | Confirmed | Not compatible | The dock quirk includes the GPIO mapping. [Linux Conexant driver][linux-conexant] |
+| ProBook 640 G3 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | The 640 G2 and G4 share this mapping. [HP G3 audio driver][probook-64x-g3-audio] |
+| ProBook 645 G2 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | The 640 G2 is covered by the same [HP audio package][probook-64x-g2-audio]. |
+| ProBook 645 G3 | Unknown | GPIO 0 / 1 | Predicted | Not compatible | Nearby 645 G4 mapping. [HP G3 audio driver][probook-64x-g3-audio] |
+
+### Realtek LED mappings
+
+Windows LED control for the Realtek configurations below is **unsupported**. Both editions start by binding the Conexant LED interface and send its MicTray GPIO command. A Realtek audio device that exposes no compatible LED interface cannot complete that binding. The Linux mappings document the controls used by each configuration. Some ALC236 models use GPIO 1 / 0, while others use codec coefficients or VREF and need a different control path. Realtek endpoint selection through Windows Core Audio in Standard still requires a working Conexant LED interface.
+
+| HP model | Audio subsystem ID | Speaker / mic LED control | Mapping status | Evidence |
+| --- | --- | --- | --- | --- |
+| ProBook 430 G8 | `103C:87DF` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux patch](https://lkml.indiana.edu/hypermail/linux/kernel/2411.3/07158.html) and [GPIO functions][realtek-gpio] |
+| ProBook 650 G8 | `103C:8805` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux device table][realtek-g8] and [GPIO functions][realtek-gpio] |
+| ProBook 440 G9 | `103C:89A4`, `103C:8AA0` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux device table][realtek-g9] and [GPIO functions][realtek-gpio] |
+| ProBook 450 G9 | `103C:89A6`, `103C:8AA3` | GPIO 1 / 0 | Confirmed | Realtek ALC236 mapping. [Linux device table][realtek-g9] and [GPIO functions][realtek-gpio] |
+| ProBook 440 G6 | `103C:8537` | Codec coefficient / VREF | Confirmed | Realtek ALC236, with a separate control for each LED. [Linux device table][realtek-g6] and [LED functions][realtek-vref] |
 | ProBook 430 G6 | `103C:8536` | Codec coefficient / VREF candidate | Predicted | Same ALC236 and `HPQ8002` as the 440 G6. GPIO indices are unknown. [Hardware scan][probook-430-g6-scan] and [440 G6 LED functions][realtek-vref] |
 | ProBook 450 G6 | `103C:8538` | Codec coefficient / VREF candidate | Predicted | Same ALC236 and `HPQ8002` as the 440 G6. GPIO indices are unknown. [Hardware scan][probook-450-g6-scan] and [440 G6 LED functions][realtek-vref] |
+
+[probook-g3-keys]: https://static.bhphoto.com/lit_files/391137.pdf#page=16
+[probook-455-g3-keys]: https://hp.it-shop.bg/uploaded/3/10/ProBook-455-G3-QS.pdf#page=7
+[probook-455-g4-keys]: https://compbest.com.ua/content/files/hp-probook-455-g4-spec-40353230.pdf#page=7
+[probook-64x-g2-audio]: https://support.hp.com/soar-attachment/880/col74435-ob-185336-1-ob-185336-1_sp80264_releasedoc.html
+[probook-64x-g3-audio]: https://ftp.hp.com/pub/softpaq/sp136501-137000/sp136788.html
 
 [linux-conexant]: https://gbmc.googlesource.com/linux/+/66817a9794263cd2a5dc4e99bf8e5fcc5ff7181e/sound/hda/codecs/conexant.c
 [probook-440-g5-patch]: https://git.zx2c4.com/wireguard-linux/commit/sound/hda?id=191fe151eb85ff6cb24189fc88c970745497c057
