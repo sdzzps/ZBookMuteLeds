@@ -1,9 +1,16 @@
 using System;
 using System.ComponentModel;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security;
 using System.Text;
 using System.Threading;
-using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
+
+[assembly: AssemblyFileVersion("0.1.3.0")]
+[assembly: AssemblyInformationalVersion("0.1.3")]
 
 public static class ZBookLed
 {
@@ -752,8 +759,38 @@ internal static class ZBookMuteLedApp
         return match;
     }
 
+    private static bool TryReadMicTrayPins(RegistryView view, out uint speakerPin, out uint micPin)
+    {
+        speakerPin = micPin = 0;
+        try
+        {
+            using (RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+            using (RegistryKey hotKey = machine.OpenSubKey(@"SOFTWARE\Conexant\MicTray\HotKey"))
+            {
+                if (hotKey == null) return false;
+
+                int playback = hotKey.GetValue("PlaybackGPIO", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as int? ?? -1;
+                int capture = hotKey.GetValue("CaptureGPIO", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as int? ?? -1;
+                // HD Audio GPIO data has one bit per pin in an eight-bit field.
+                if (playback < 0 || playback > 7 || capture < 0 || capture > 7 || playback == capture)
+                    return false;
+
+                speakerPin = (uint)playback;
+                micPin = (uint)capture;
+                return true;
+            }
+        }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (SecurityException) { return false; }
+        catch (IOException) { return false; }
+    }
+
     private static void SelectMuteLedPins(string instanceId, out uint speakerPin, out uint micPin)
     {
+        if (TryReadMicTrayPins(RegistryView.Registry64, out speakerPin, out micPin) ||
+            TryReadMicTrayPins(RegistryView.Registry32, out speakerPin, out micPin))
+            return;
+
         string subsystem = Array.Find(instanceId.Split('\\', '&'),
             part => part.StartsWith("SUBSYS_", StringComparison.OrdinalIgnoreCase));
         // The Conexant mappings and their Windows, Linux, or predicted evidence are in AGENTS.md.

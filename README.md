@@ -39,7 +39,7 @@ If your keyboard Fn area layout looks like the image below, this tool is very li
 
 Here is [a table of potentially compatible models](AGENTS.md#mute-led-mappings) that may not be tested. The hardware IDs and light mappings in this table are confirmed or predicted based on online information. 
 
-Both editions find the audio device through its Conexant-compatible LED driver interface and use its audio subsystem ID to select the speaker and microphone LED pins. Unknown models will fall back to trying GPIO4 for the speaker LED and GPIO5 for the microphone LED.
+Both editions find the audio device through its Conexant-compatible LED driver interface. They use the speaker and microphone GPIO settings from the original MicTray installation when both values are valid. Otherwise they look up the audio subsystem ID. Unknown models use GPIO4 for the speaker LED and GPIO5 for the microphone LED as a fallback.
 
 If the LED driver interface is missing or ambiguous, or Classic cannot find a unique active input on the codec, the app displays an error and exits. If your hardware does not work, please include the audio hardware ID and driver version in an [issue](https://github.com/sdzzps/ZBookMuteLeds/issues/new).
 
