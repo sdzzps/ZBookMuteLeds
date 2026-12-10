@@ -37,7 +37,7 @@ If your keyboard Fn area layout looks like the image below, this tool is very li
 
 <img src="assets/keyboardLayout.png" >
 
-Here is [a table of potentially compatible models](AGENTS.md#mute-led-mappings) that may not be tested. The hardware IDs and light mappings in this table are confirmed or predicted based on online information. 
+The [hardware table](AGENTS.md#mute-led-mappings) lists GPIO mappings and compatibility notes for other models. It identifies which mappings are predictions and which keyboard layouts the current app does not support.
 
 Both editions find the audio device through its Conexant-compatible LED driver interface. They use the speaker and microphone GPIO settings from the original MicTray installation when both values are valid. Otherwise they look up the audio subsystem ID. Unknown models use GPIO4 for the speaker LED and GPIO5 for the microphone LED as a fallback.
 
