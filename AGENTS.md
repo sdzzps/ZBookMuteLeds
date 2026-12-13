@@ -57,7 +57,7 @@ GPIO numbers below are pin indices. For example, `0 / 1` corresponds to Linux ma
 | EliteBook 840 G4 | `103C:828C` | GPIO 0 / 1 | Confirmed | Linux dock fixup applies the GPIO mapping. [Linux Conexant driver][linux-conexant] |
 | EliteBook 830 G5 | `103C:83B3` | GPIO 0 / 1 | Confirmed | Linux dock fixup applies the GPIO mapping. [Linux Conexant driver][linux-conexant] |
 | EliteBook 840 G5 | `103C:83B2` | GPIO 0 / 1 | Confirmed | Linux dock fixup applies the GPIO mapping. [Linux Conexant driver][linux-conexant] |
-| ProBook 430 G5 | `103C:8377` | GPIO 0 / 1 | Predicted | CX8200 and Quanta X8B board family, as on the 440 G5. Confirm the exact subsystem on the reported laptop. [Hardware scan][probook-430-g5-scan] and [board index][quanta-x8b] |
+| ProBook 430 G5 | `103C:8377` | GPIO 0 / 1 | Confirmed | [HP Support Community](https://h30434.www3.hp.com/t5/Business-Notebooks/F5-Mute-and-F8-Mic-Mute-LED-indicators-stop-working-after/m-p/9753592/highlight/true) |
 | ProBook 450 G5 | `103C:837D` | GPIO 0 / 1 | Predicted | Same CX8200 as the 470 G5 and the same F5/F8 functions as the 430 G5. [Hardware scan][probook-450-g5-scan] and [QuickSpecs][probook-450-g5-keys] |
 | ProBook 455 G5 | `103C:8370` | GPIO 0 / 1 | Predicted | Same model name and CX8200 as `836E`. [HP board list][hp-board-list] and [hardware scan][probook-455-g5-scan] |
 | ProBook x360 440 G1 | `103C:84D8` | GPIO 0 / 1 | Predicted | CX8200 and `HPQ8002` in the hardware scan, with the same F5/F8 functions as the 440 G5. [Hardware scan][probook-x360-scan] and [QuickSpecs][probook-x360-keys] |

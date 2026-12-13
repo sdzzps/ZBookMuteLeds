@@ -32,6 +32,7 @@ Classic 版只控制板载声卡的麦克风，无论它是否被指定为默认
 
 - HP ZBook Studio x360 G5（`103C:844F`）
 - HP ZBook 15 G5（`103C:842A`，感谢 @theodorthegreathe 提供 [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1) ）
+- HP ProBook 430 G5（感谢 @Pierre2Grenoble 在 [HP 支持社区](https://h30434.www3.hp.com/t5/Business-Notebooks/F5-Mute-and-F8-Mic-Mute-LED-indicators-stop-working-after/m-p/9753592/highlight/true) 的回复）
 
 如果您的键盘 Fn 功能区和下图相同，那么能够兼容的可能性很大。
 

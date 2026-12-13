@@ -32,6 +32,7 @@ Both editions leave other inputs alone.
 
 - HP ZBook Studio x360 G5 (`103C:844F`) 
 - HP ZBook 15 G5 (`103C:842A`) （Thanks @theodorthegreathe in [Issue #1](https://github.com/sdzzps/ZBookMuteLeds/issues/1)）
+- HP ProBook 430 G5 (Thanks @Pierre2Grenoble for their reply on the [HP Support Community](https://h30434.www3.hp.com/t5/Business-Notebooks/F5-Mute-and-F8-Mic-Mute-LED-indicators-stop-working-after/m-p/9753592/highlight/true))
 
 If your keyboard Fn area layout looks like the image below, this tool is very likely to be compatible. 
 
